@@ -390,7 +390,7 @@ export type MakeDom = (
   container: unknown,
   options: {
     readonly head: boolean
-    readonly step: (f: () => boolean) => boolean
+    readonly step: ((f: () => boolean) => boolean) | undefined
   }
 ) => Kernel.Host & { readonly dispose: () => void }
 
@@ -400,7 +400,7 @@ interface HostInput {
   readonly make: (
     container: unknown,
     ownsHead: boolean,
-    step: Recorder.Recording["step"]
+    step: Recorder.Recording["step"] | undefined
   ) => {
     readonly base: Kernel.Host
     readonly dom: (Kernel.Host & { readonly dispose: () => void }) | undefined
@@ -417,7 +417,10 @@ const fromRenderer = (ctx: Context.Context<any>): HostInput => {
         head: ownsHead,
         step
       })
-      return { base: dom ?? bridge(host, step, ownsHead), dom }
+      return {
+        base: dom ?? bridge(host, step ?? messageLog.silent.step, ownsHead),
+        dom
+      }
     }
   }
 }
@@ -615,9 +618,14 @@ const start = (
     if (reason !== undefined) return { _tag: "Ignored", reason }
     dispatching = inst
     outcome = undefined
+    // A tree that logs nothing still tells this send how its message ended.
+    const tree = inst.tree
+    const logged = tree.log
+    tree.log = record
     try {
       recording.step(() => Kernel.send(inst, message))
     } finally {
+      tree.log = logged
       dispatching = undefined
     }
     return outcome ?? unchanged
@@ -631,7 +639,12 @@ const start = (
     return count
   }
   const ownsHead = options?.head !== false
-  const { base, dom } = hostInput.make(container, ownsHead, recording.step)
+  const silent = recording === messageLog.silent
+  const { base, dom } = hostInput.make(
+    container,
+    ownsHead,
+    silent ? undefined : recording.step
+  )
   const deferred = new Set<Kernel.Instance>()
   let hydrating: hydrateRun.Session | undefined
   const routing: routeRun.Routed | undefined = hooks?.kernel?.(hooks, {
@@ -758,22 +771,40 @@ const start = (
           }
           return routing === undefined ? first : routing.init(inst, first)
         },
-        log: record,
+        // With no recorder, and none of these to tell, nothing reads an entry.
+        log: silent && hydrating === undefined && routing === undefined &&
+            hot === undefined && server === undefined
+          ? undefined
+          : record,
         slow: Context.get(ctx, services.SlowPhases)?.(ctx),
         onEmit: options?.onEmit,
         onCache,
-        schedule: (task) => {
-          const run = recording.follow()
-          executor.schedule(() => {
-            flushes++
-            inFlush = true
-            try {
-              run(task)
-            } finally {
-              inFlush = false
-            }
-          })
-        },
+        // Only a recorder reads when renders start and end.
+        logsRenders: !silent,
+        schedule: silent
+          ? (task) => {
+            executor.schedule(() => {
+              flushes++
+              inFlush = true
+              try {
+                task()
+              } finally {
+                inFlush = false
+              }
+            })
+          }
+          : (task) => {
+            const run = recording.follow()
+            executor.schedule(() => {
+              flushes++
+              inFlush = true
+              try {
+                run(task)
+              } finally {
+                inFlush = false
+              }
+            })
+          },
         follow: traced?.follow,
         apart: traced?.apart,
         origin: traced?.origin,

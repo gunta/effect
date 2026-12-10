@@ -58,7 +58,9 @@ const methods = [
   "setAttr",
   "setProp",
   "made",
-  "insert"
+  "insert",
+  "clone",
+  "pointsOf"
 ] as const
 
 const use = (target: Kernel.Host, from: Kernel.Host): void => {
@@ -103,11 +105,11 @@ const decode = (
 ): Exit.Exit<Decoded, unknown> | Fiber.Fiber<Decoded, unknown> => {
   const own = decodeAt(component as unknown as Component.Any, from, path)
   const hosted = decodeHosted(component as Kernel.Runnable, path, from)
-  return runCodec(Effect.provideService(
-    hosted ? Effect.zipWith(own, hosted, (decoded, hosted) => ({ ...decoded, hosted })) : own,
-    queryCore.Shipped,
-    shipped
-  ))
+  const page = hosted
+    ? Effect.zipWith(own, hosted, (decoded, hosted) => ({ ...decoded, hosted }))
+    : own
+  if (Exit.isExit(page)) return page as Exit.Exit<Decoded, unknown>
+  return runCodec(Effect.provideService(page, queryCore.Shipped, shipped))
 }
 
 const decodeRoot = (

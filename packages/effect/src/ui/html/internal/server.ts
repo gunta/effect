@@ -207,6 +207,11 @@ const plainAttributes = (
   if (attrs === View.noFields) return ""
   let out = ""
   for (const name in attrs) {
+    if (name === "class") {
+      const value = attrs[name]!
+      out += value === "" ? " class" : ` class="${escapeAttribute(value)}"`
+      continue
+    }
     if (elements.attributeName(name, svg) !== name) return undefined
     const value = attrs[name]!
     if (url.blockedAttribute(tag, name, value)) continue

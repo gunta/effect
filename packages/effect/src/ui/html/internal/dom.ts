@@ -176,6 +176,34 @@ interface HostOptions {
   readonly step?: ((f: () => boolean) => boolean) | undefined
 }
 
+const noPoints: ReadonlyArray<globalThis.Node> = Object.freeze([])
+
+/**
+ * The nodes of a template's copy that `walk` keeps, read with the DOM's own
+ * properties: the ones a slot or a handler is on. The walk passes through
+ * others to reach them, which a row doesn't hold on to.
+ */
+const pointsOf = (
+  root: globalThis.Node,
+  walk: View.TemplateDef["walk"]
+): ReadonlyArray<globalThis.Node> => {
+  const keep = walk.keep
+  if (keep.length === 0) return noPoints
+  const from = walk.from
+  const next = walk.next
+  const reached: Array<globalThis.Node> = new Array(from.length + 1)
+  reached[0] = root
+  for (let step = 0; step < from.length; step++) {
+    const node = reached[from[step]!]!
+    reached[step + 1] = next[step] === 0 ? node.firstChild! : node.nextSibling!
+  }
+  const points: Array<globalThis.Node> = new Array(keep.length)
+  for (let index = 0; index < keep.length; index++) {
+    points[index] = reached[keep[index]!]!
+  }
+  return points
+}
+
 /** @internal */
 export const makeHost = (
   container: globalThis.Element,
@@ -188,6 +216,8 @@ export const makeHost = (
   const view = document.defaultView
   // Each host keys its own records, so its listeners skip a nested root's nodes.
   const record = Symbol()
+  // And the records of the elements its templates made, on their roots.
+  const rowRecord = Symbol()
   const listening = new Set<string>()
   const composing = new WeakSet<globalThis.Node>()
   const forms = new WeakSet<EventTarget>()
@@ -198,7 +228,7 @@ export const makeHost = (
     readonly event: Event
   } | undefined
   let scratch: CSSStyleDeclaration | undefined
-  const step = options.step ?? ((f) => f())
+  const step = options.step
   const remember = (node: globalThis.Node, state: FieldState | undefined) => {
     if (state === undefined) return
     let states = edits.get(node)
@@ -493,10 +523,81 @@ export const makeHost = (
     restore.add(target)
   }
 
-  const elementOf = (node: globalThis.Node) =>
-    (node as unknown as Recorded)[record]?.v as
-      | View.Element<any, any>
-      | undefined
+  // The deepest a template's element with handlers is below its root, of
+  // the templates this host rendered: -1 until it renders one. A node with
+  // handlers in a template is at most that far below its row, so `rowOf`
+  // walks no further, and not at all in a page without templates.
+  let templateDepth = -1
+
+  // The element a template made that `node` is in, by its marked root, if
+  // `node` is one of its own nodes: one without a record.
+  const rowOf = (node: globalThis.Node): Kernel.Rec | undefined => {
+    let at: Node | null = node as Node
+    for (let up = 0; up <= templateDepth; up++) {
+      if (at === null || at === container) return undefined
+      const keys = at as unknown as Recorded
+      if (keys[rowRecord] !== undefined) return keys[rowRecord]
+      if (keys[record] !== undefined) return undefined
+      at = at.parentNode as Node | null
+    }
+    return undefined
+  }
+
+  // The row `targetOf` found its target in, if it was a template's.
+  let foundRow: Kernel.Rec | undefined
+
+  // What `node` dispatches through: its record, or for an element of a
+  // template, the template's target for it, read off the row's points.
+  const targetOf = (node: globalThis.Node): Kernel.Rec | undefined => {
+    foundRow = undefined
+    const rec = (node as unknown as Recorded)[record]
+    if (rec !== undefined || templateDepth < 0) return rec
+    const row = rowOf(node)
+    const points = row?.points
+    if (points === undefined) return undefined
+    // Found by the node itself, which the row's points hold, not by where it
+    // is: a node something else put in the row, such as a translator's or an
+    // extension's, moves the ones after it. A node inside an element with
+    // handlers, such as the icon in a link, matches none, and its event
+    // passes on to that element.
+    const handled = (row!.v as View.TemplateNode)["~t"].handled
+    for (let index = 0; index < handled.length; index++) {
+      const pt = handled[index]!.point
+      if ((pt < 0 ? row!.node : points[pt]) === node) {
+        foundRow = row
+        return handled[index]!.target as never
+      }
+    }
+    return undefined
+  }
+
+  const elementOf = (node: globalThis.Node) => targetOf(node)?.v as View.Element<any, any> | undefined
+
+  // The handler for `name` of `rec`, a target `targetOf` found in `row`: its
+  // element's, or for an element of a template whose handler is a slot, the
+  // row's value for the slot. Only `undefined` is no handler: `null` and
+  // `false` are messages, as they are to `on`.
+  const handlerIn = (
+    rec: Kernel.Rec | undefined,
+    row: Kernel.Rec | undefined,
+    name: string
+  ): View.Handler<any, any> | undefined => {
+    const handler = (rec?.v as View.Element<any, any> | undefined)
+      ?.handlers[name]
+    if (handler === undefined || row === undefined) return handler
+    const target = rec as unknown as View.TemplateTarget
+    const derived = target.derived?.[name]
+    if (derived !== undefined) {
+      const values = (row.v as View.TemplateNode).values
+      return (payload: unknown) => derived(values, payload)
+    }
+    const slot = target.slots[name]
+    return slot === undefined
+      ? handler
+      : (row.v as View.TemplateNode).values[slot] as View.Handler<any, any>
+  }
+
+  const handlerAt = (node: globalThis.Node, name: string) => handlerIn(targetOf(node), foundRow, name)
 
   /** Applies a sending handler's options to its event. */
   const sent = (
@@ -515,34 +616,49 @@ export const makeHost = (
     }
   }
 
+  const deliverEvent = (
+    inst: Kernel.Instance,
+    node: globalThis.Node,
+    name: string,
+    handler: any,
+    payload: () => unknown,
+    event: Event | undefined,
+    options: Html.PointerDownOptions | undefined
+  ): boolean => {
+    if (inst.closed) return false
+    if (handler?.["~fire"] !== undefined) {
+      return handler["~fire"](
+        payload(),
+        name,
+        (own: View.EventOptions) => sent(node, event, own)
+      )
+    }
+    const message = inst.message(handler, payload)
+    if (message === undefined) return false
+    sent(node, event, options)
+    Kernel.send(inst, message, name)
+    return true
+  }
+
   const dispatch = (
     node: globalThis.Node,
     name: string,
     payload: () => unknown,
     event?: Event
   ): boolean => {
-    const rec = (node as unknown as Recorded)[record]
-    const element = rec?.v as View.Element<any, any> | undefined
-    const handler = element?.handlers[name]
+    const rec = targetOf(node)
+    const row = foundRow
+    const handler = handlerIn(rec, row, name)
     if (handler === undefined) return false
-    const options = element!.eventOptions[name]
+    // A template's target sends to the row's instance.
+    const inst = (row ?? rec!).inst
+    const options = (rec!.v as View.Element<any, any>).eventOptions[name]
     if (options?.preventDefault === "always") event?.preventDefault()
-    const inst = rec!.inst
-    step(() => {
-      if (inst.closed) return false
-      if (handler?.["~fire"] !== undefined) {
-        return handler["~fire"](
-          payload(),
-          name,
-          (own: View.EventOptions) => sent(node, event, own)
-        )
-      }
-      const message = inst.message(handler, payload)
-      if (message === undefined) return false
-      sent(node, event, options)
-      Kernel.send(inst, message, name)
-      return true
-    })
+    if (step === undefined) {
+      deliverEvent(inst, node, name, handler, payload, event, options)
+    } else {
+      step(() => deliverEvent(inst, node, name, handler, payload, event, options))
+    }
     return true
   }
 
@@ -574,7 +690,7 @@ export const makeHost = (
   const queueMove = (event: PointerEvent, path: ReadonlyArray<Node>) => {
     for (const node of path) {
       if (node === container) return
-      if (elementOf(node)?.handlers.pointermove === undefined) continue
+      if (handlerAt(node, "pointermove") === undefined) continue
       if (moves === undefined) {
         const queued = moves = new Map()
         later(() => {
@@ -604,10 +720,12 @@ export const makeHost = (
   }
 
   const accepts = (node: globalThis.Node, types: ReadonlyArray<string>) => {
-    const element = elementOf(node)
-    return element?.handlers.drop !== undefined &&
-      (element.eventOptions.drop as Html.DropTargetOptions | undefined)?.accepts
-          ?.some((type) => types.includes(type.toLowerCase())) === true
+    const rec = targetOf(node)
+    if (handlerIn(rec, foundRow, "drop") === undefined) return false
+    const options = (rec!.v as View.Element<any, any>).eventOptions.drop as
+      | Html.DropTargetOptions
+      | undefined
+    return options?.accepts?.some((type) => types.includes(type.toLowerCase())) === true
   }
 
   const dropTargetOf = (event: DragEvent, path: ReadonlyArray<Node>) => {
@@ -634,7 +752,7 @@ export const makeHost = (
   }
 
   const queueOver = (element: globalThis.Element, event: DragEvent) => {
-    if (elementOf(element)?.handlers.dragover === undefined) return
+    if (handlerAt(element, "dragover") === undefined) return
     over = [element, boxOf(event, element), typesOf(event)]
     if (overFrame) return
     overFrame = true
@@ -729,7 +847,7 @@ export const makeHost = (
       node !== null && node !== container;
       node = node.parentNode ?? (node as ShadowRoot).host ?? null
     ) {
-      if (elementOf(node)?.handlers[type] !== undefined) return node
+      if (handlerAt(node, type) !== undefined) return node
     }
     return undefined
   }
@@ -956,6 +1074,12 @@ export const makeHost = (
       return attrs
     },
     setAttr(node, name, value, previous) {
+      if (name === "class") {
+        if (value === undefined) {
+          ;(node as globalThis.Element).removeAttribute("class")
+        } else (node as globalThis.Element).setAttribute("class", value)
+        return
+      }
       const element = node as HTMLElement
       const normalized = attributeOf(element, name)
       if (normalized === undefined) return
@@ -1145,14 +1269,37 @@ export const makeHost = (
     parentOf: (node) => node.parentNode!,
     nextOf: (node) => node.nextSibling,
     fits,
+    clone: (node) => node.cloneNode(true),
+    firstOf: (node) => node.firstChild,
+    matchesTag(node, tag) {
+      if (tag === null) return node.nodeType === 3
+      const element = node as globalThis.Element
+      return tag === "svg" || inSvg(node.parentNode ?? undefined)
+        ? element.namespaceURI === SVG && element.localName === tag
+        : element.namespaceURI !== SVG &&
+          (element.localName === tag ||
+            element.localName === attributeName(tag, false))
+    },
+    recOf: (node) => (node as unknown as Recorded)[record],
+    pointsOf,
+    row(node, rec) {
+      ;(node as unknown as Recorded)[rowRecord] = rec
+    },
+    templateDepth(depth) {
+      if (depth > templateDepth) templateDepth = depth
+    },
     controlled,
     runsMounts: true,
+    // Runs after every render: each set is walked only when it holds
+    // something, as `for...of` makes an iterator even for an empty one.
     commit() {
       refocus = undefined
-      for (const dialog of shown) {
-        if (dialog.open && dialog.isConnected) continue
-        unmodal(dialog)
-        shown.delete(dialog)
+      if (shown.size > 0) {
+        for (const dialog of shown) {
+          if (dialog.open && dialog.isConnected) continue
+          unmodal(dialog)
+          shown.delete(dialog)
+        }
       }
       if (modalWanted.size > 0) {
         for (const dialog of inOrder([...modalWanted])) {
@@ -1160,11 +1307,13 @@ export const makeHost = (
           else if (!held) showDialog(dialog, "modal")
         }
       }
-      for (const element of manualPopovers) {
-        if (!element.isConnected) manualPopovers.delete(element)
-        else if (written.get(element)?.get("popoverOpen") === true) {
-          popoversToShow.add(element)
-        } else applyPopover(element, false)
+      if (manualPopovers.size > 0) {
+        for (const element of manualPopovers) {
+          if (!element.isConnected) manualPopovers.delete(element)
+          else if (written.get(element)?.get("popoverOpen") === true) {
+            popoversToShow.add(element)
+          } else applyPopover(element, false)
+        }
       }
       pruneLayers()
       movePopovers()
@@ -1210,6 +1359,7 @@ export const makeHost = (
       sync?.release()
       for (const node of container.querySelectorAll("*")) {
         delete (node as unknown as Recorded)[record]
+        delete (node as unknown as Recorded)[rowRecord]
       }
       for (const name of listening) {
         container.removeEventListener(name, listener, true)

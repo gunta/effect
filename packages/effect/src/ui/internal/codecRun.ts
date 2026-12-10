@@ -14,6 +14,7 @@ import { redactedIssue } from "./stateCodec.ts"
 export const runCodec = <A, E>(
   effect: Effect.Effect<A, E>
 ): Exit.Exit<A, E> | Fiber.Fiber<A, E> => {
+  if (Exit.isExit(effect)) return effect as Exit.Exit<A, E>
   const exit = Effect.runSyncExit(effect)
   if (Exit.isFailure(exit)) {
     const defect = Cause.findDefect(exit.cause)

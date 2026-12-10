@@ -92,20 +92,18 @@ export const snapshot = (
   const instance = (inst: Kernel.Instance): void => {
     const component = inst.component as unknown as Component.Any
     const rendered = inst.rendered
-    const encoded = inst.failure === undefined && !deferred.has(inst)
-      ? runCodec(
-        Effect.provideService(
-          encodePage(
-            component,
-            inst.model,
-            inst.results,
-            inst.providing?.collected
-          ),
-          queryCore.Shipped,
-          shippedQuery
-        )
+    let encoded: Encoded | Fiber.Fiber<Page, SchemaIssue.Issue> | undefined
+    if (inst.failure === undefined && !deferred.has(inst)) {
+      const page = encodePage(
+        component,
+        inst.model,
+        inst.results,
+        inst.providing?.collected
       )
-      : undefined
+      encoded = Exit.isExit(page)
+        ? page as Encoded
+        : runCodec(Effect.provideService(page, queryCore.Shipped, shippedQuery))
+    }
     if (encoded !== undefined && !Exit.isExit(encoded)) late.push(encoded)
     tape.push(
       Instance,

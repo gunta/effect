@@ -84,17 +84,30 @@ class Mounts implements Kernel.Attachable {
   }
 }
 
+const noOwned: ReadonlyArray<View.Owned> = []
+
 /** @internal */
 export const layer = (
   inst: Kernel.Instance,
   view: View.Element<any, any>
 ): View.Element<any, any> => {
-  const owned = view.owned ?? []
-  const mount = view.mount !== undefined ||
-      owned.some((layer) => layer.mount !== undefined)
+  const owned = view.owned ?? noOwned
+  let mounts = view.mount !== undefined
+  // Most parts only set attributes: then the element is the view's as it is.
+  let bare = view.handlers === View.noFields &&
+    view.eventOptions === View.noFields
+  for (let index = 0; index < owned.length; index++) {
+    const part = owned[index]!
+    if (part.mount !== undefined) mounts = true
+    if (
+      part.handlers !== View.noFields || part.eventOptions !== View.noFields
+    ) bare = false
+  }
+  const mount = mounts
     ? new Mounts(view.mount as any, owned) as unknown as View.Mount<any>
     : undefined
-  if (owned.length === 0) {
+  if (owned.length === 0 || bare) {
+    if (dev && owned.length > 0) checkLayers(inst, owned)
     return mount === undefined ? view : { ...view, mount }
   }
   const layers = [

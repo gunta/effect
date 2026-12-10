@@ -6,7 +6,7 @@ interface Dom {
     container: unknown,
     options: {
       readonly head: boolean
-      readonly step: (f: () => boolean) => boolean
+      readonly step: ((f: () => boolean) => boolean) | undefined
     }
   ) => (Kernel.Host & { readonly dispose: () => void }) | undefined
 }

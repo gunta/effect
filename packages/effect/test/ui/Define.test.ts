@@ -64,6 +64,25 @@ const ByHand = CounterDef.make({
 })
 
 describe("Component.define", () => {
+  it.effect("spreading the update context includes its step data", () =>
+    Effect.gen(function*() {
+      const App = CounterDef.make({
+        init: () => ({ n: 0, seen: [] }),
+        update: ($) => {
+          const copy = { ...$ }
+          assert.deepStrictEqual(copy.commands, [])
+          assert.deepStrictEqual(copy.emitted, [])
+          assert.deepStrictEqual(copy.lists, [])
+          assert.deepStrictEqual(copy.sends, [])
+          assert.isTrue(Object.hasOwn(copy, "viewTransitionTypes"))
+          return $.model
+        },
+        view: (h) => h.el("p")
+      })
+      const story = yield* Story.make(App, { by: 1 })
+      story.send(Message.Step())
+    }))
+
   it.effect("$.combine folds the Model and keeps every Command and event in call order", () =>
     Effect.gen(function*() {
       const story = yield* Story.make(Counter, { by: 2 })

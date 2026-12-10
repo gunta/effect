@@ -142,13 +142,15 @@ describe("Html", () => {
         "refKey",
         "tag"
       ]
+      // The fields most builders leave unset share one record, `~rare`.
       const builder = [
-        ...node.filter((key) => key !== "attrs" && key !== "props"),
         "content",
         "elementAttrs",
+        "elementKey",
         "elementProps",
-        "hooks",
-        "removals"
+        "handlers",
+        "tag",
+        "~rare"
       ].sort()
       assert.deepStrictEqual(
         Object.keys(h.form.attr("method", "post")).sort(),
@@ -159,6 +161,13 @@ describe("Html", () => {
         Object.keys(View.toNode(h.form)).sort(),
         ["_tag", "children", ...node].sort()
       )
+    })
+
+    it("keeps fields added to a builder across chain calls", () => {
+      const decorated = Object.assign(helper().button.class("action"), {
+        label: "Save"
+      })
+      assert.strictEqual(decorated.attr("type", "button").label, "Save")
     })
 
     it("builders are values: a chain call leaves its receiver alone", () => {

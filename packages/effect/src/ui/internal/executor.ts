@@ -16,11 +16,13 @@ export interface Executor {
   readonly schedule: (task: () => void) => void
 }
 
+const resolved = Promise.resolve()
+
 /** @internal */
 export const microtask: Executor = {
   scheduler: undefined,
   schedule: (task) => {
-    Promise.resolve().then(task)
+    resolved.then(task)
   }
 }
 

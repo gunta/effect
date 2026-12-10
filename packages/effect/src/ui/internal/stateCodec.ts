@@ -1,5 +1,6 @@
+import * as Cause from "../../Cause.ts"
 import * as Effect from "../../Effect.ts"
-import type * as Exit from "../../Exit.ts"
+import * as Exit from "../../Exit.ts"
 import * as Schema from "../../Schema.ts"
 import * as SchemaIssue from "../../SchemaIssue.ts"
 import * as SchemaParser from "../../SchemaParser.ts"
@@ -31,11 +32,19 @@ export const jsonCodecOf = (schema: Schema.Codec<any, any>): JsonCodec => {
       make: () => (input: unknown) => Effect.Effect<unknown, SchemaIssue.Issue>
     ) => {
       let parse: ReturnType<typeof make> | undefined
-      return (input: unknown) =>
-        Effect.catchDefect(
-          Effect.suspend(() => (parse ??= make())(input)),
-          forbid
-        )
+      // Parsed as it's called, not when the result is run: a parse that ends
+      // at once gives an `Exit`, which its caller reads without a fiber.
+      return (input: unknown) => {
+        try {
+          const out = (parse ??= make())(input)
+          return Exit.isExit(out) &&
+              (Exit.isSuccess(out) || !Cause.hasDies(out.cause))
+            ? out
+            : Effect.catchDefect(out, forbid)
+        } catch (defect) {
+          return forbid(defect)
+        }
+      }
     }
     found = {
       encode: guarded(() => SchemaParser.encodeUnknownEffect(json())),

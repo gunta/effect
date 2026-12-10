@@ -1128,6 +1128,10 @@ export type StepRequirements<U> = NamedRequirement<RawStepRequirements<U>>
 
 type RawStepRequirements<U> = U extends InitStep<infer _Model, infer _Msg, infer _Events, infer R> ? R : never
 
+// The effects of an `init` or `update` that returned a bare Model: shared, and frozen, since `init` hands
+// them to its caller.
+const noEffects: ReadonlyArray<never> = Object.freeze([])
+
 const StepProto = {
   [StepTypeId]: StepTypeId,
   pipe() {
@@ -1177,14 +1181,34 @@ const makeStep = (
   sends: ReadonlyArray<Send>,
   viewTransitionTypes: ReadonlyArray<string> | undefined
 ): Step<any, any, any, any> =>
-  Object.assign(Object.create(StepProto), {
+  new (StepOf as any)(
     model,
     commands,
     emitted,
     lists,
     sends,
     viewTransitionTypes
-  })
+  )
+
+// A constructor, as one object per step is made, and an object literal
+// assigned onto `Object.create` made two.
+function StepOf(
+  this: any,
+  model: unknown,
+  commands: unknown,
+  emitted: unknown,
+  lists: unknown,
+  sends: unknown,
+  viewTransitionTypes: unknown
+) {
+  this.model = model
+  this.commands = commands
+  this.emitted = emitted
+  this.lists = lists
+  this.sends = sends
+  this.viewTransitionTypes = viewTransitionTypes
+}
+StepOf.prototype = StepProto
 
 const stepWith = (
   step: Step<any, any, any, any>,
@@ -1262,21 +1286,36 @@ const makeUpdate = (
   message: unknown,
   self: Any,
   collected: ReadonlyArray<unknown> | undefined
-): Update<any, any, any, any> =>
-  Object.assign(Object.create(UpdateProto), {
-    model,
-    commands: noEffects,
-    emitted: noEffects,
-    lists: noEffects,
-    sends: noEffects,
-    viewTransitionTypes: undefined,
-    props,
-    queries,
-    reads,
-    collected,
-    "~message": message,
-    "~self": self
-  })
+): Update<any, any, any, any> => new (UpdateOf as any)(model, props, queries, reads, message, self, collected)
+
+// A constructor, as `StepOf`: one is made for every message.
+function UpdateOf(
+  this: any,
+  model: unknown,
+  props: unknown,
+  queries: unknown,
+  reads: unknown,
+  message: unknown,
+  self: unknown,
+  collected: ReadonlyArray<unknown> | undefined
+) {
+  this.model = model
+  this.commands = noEffects
+  this.emitted = noEffects
+  this.lists = noEffects
+  this.sends = noEffects
+  this.viewTransitionTypes = undefined
+  this.props = props
+  this.queries = queries
+  this.reads = reads
+  this.collected = collected
+  this["~message"] = message
+  this["~self"] = self
+}
+UpdateOf.prototype = UpdateProto
+
+// What `$.queries` holds for a component without queries: one for all of them.
+const noQueries = Object.freeze({})
 
 const toUpdateFn = (
   update: AnyUpdate | { readonly [tag: string]: AnyUpdate }
@@ -1303,10 +1342,6 @@ const makeInit = (props: unknown): Init<any, any, any, any> => ({
   props,
   set: initSet
 })
-
-// The effects of an `init` or `update` that returned a bare Model: shared, and frozen, since `init` hands
-// them to its caller.
-const noEffects: ReadonlyArray<never> = Object.freeze([])
 
 /**
  * Returns `true` if `u` is a step.
@@ -4710,7 +4745,10 @@ const finish = (
     props: unknown,
     results: Results | undefined,
     shared: SharedRecord | SharedLookup | undefined
-  ): any => bound === undefined ? {} : bound.context(model, props, results, readsOf(shared)).queries
+  ): any =>
+    bound === undefined
+      ? noQueries
+      : bound.context(model, props, results, readsOf(shared)).queries
   const updateFn = toUpdateFn(options.update)
   const subscriptions = options.subscriptions
   const head = options.head
@@ -4808,6 +4846,7 @@ const finish = (
           try {
             const node = View.toNode(view(h, model))
             lazies?.end()
+            lazies?.endLists()
             return node
           } catch (error) {
             // What a render that threw built isn't given again.
